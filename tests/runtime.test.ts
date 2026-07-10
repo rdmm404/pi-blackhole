@@ -43,12 +43,18 @@ function makeModel(id: string, provider = "openrouter", overrides: Record<string
 	};
 }
 
-function makeRegistry(models: ReturnType<typeof makeModel>[]) {
+function makeRegistry(
+	models: ReturnType<typeof makeModel>[],
+	overrides: {
+		hasConfiguredAuth?: (model: unknown) => boolean;
+		getApiKeyAndHeaders?: (model: unknown) => Promise<{ ok: boolean; apiKey?: string; headers?: unknown; error?: string }>;
+	} = {},
+) {
 	return {
 		models,
 		find: vi.fn((p: string, id: string) => models.find((m) => m.provider === p && m.id === id)),
-		hasConfiguredAuth: vi.fn(() => true),
-		getApiKeyAndHeaders: vi.fn(async () => ({ ok: true, apiKey: "sk-test", headers: undefined })),
+		hasConfiguredAuth: vi.fn(overrides.hasConfiguredAuth ?? (() => true)),
+		getApiKeyAndHeaders: vi.fn(overrides.getApiKeyAndHeaders ?? (async () => ({ ok: true, apiKey: "sk-test", headers: undefined }))),
 	};
 }
 
@@ -296,6 +302,147 @@ describe("Runtime.resolveModel — fallback chain", () => {
 		if (result.ok) {
 			expect(result.model.id).toBe("primary:free");
 		}
+	});
+});
+
+describe("Runtime.resolveModel — OAuth/ADC-backed providers (no static apiKey)", () => {
+	it("resolves a stage candidate authenticated via ADC/OAuth even though getApiKeyAndHeaders returns no apiKey", async () => {
+		writeConfig({
+			reflectorModel: { provider: "google-vertex", id: "gemini-pro" },
+		});
+		const { Runtime } = await import("../src/om/runtime.js");
+		const runtime = new Runtime();
+		runtime.ensureConfig(testDir);
+
+		const registry = makeRegistry(
+			[makeModel("gemini-pro", "google-vertex")],
+			{
+				// Vertex/OAuth-backed providers authenticate without a static key.
+				getApiKeyAndHeaders: async () => ({ ok: true, apiKey: undefined, headers: undefined }),
+				hasConfiguredAuth: () => true,
+			},
+		);
+
+		const result = await runtime.resolveModel({
+			model: undefined,
+			modelRegistry: registry,
+			hasUI: false,
+			stageModel: { provider: "google-vertex", id: "gemini-pro" },
+		});
+
+		expect(result.ok).toBe(true);
+		if (result.ok) {
+			expect(result.model.id).toBe("gemini-pro");
+			expect(result.apiKey).toBe("");
+		}
+	});
+
+	it("resolves the session model via ADC/OAuth when it has no static apiKey", async () => {
+		const { Runtime } = await import("../src/om/runtime.js");
+		const runtime = new Runtime();
+		runtime.ensureConfig(testDir);
+
+		const registry = makeRegistry([], {
+			getApiKeyAndHeaders: async () => ({ ok: true, apiKey: undefined, headers: undefined }),
+			hasConfiguredAuth: () => true,
+		});
+
+		const result = await runtime.resolveModel({
+			model: makeModel("claude-sonnet", "vertex-claude"),
+			modelRegistry: registry,
+			hasUI: false,
+			stageModel: { provider: "openrouter", id: "primary:free" },
+		});
+
+		expect(result.ok).toBe(true);
+		if (result.ok) {
+			expect(result.model.id).toBe("claude-sonnet");
+			expect(result.apiKey).toBe("");
+		}
+	});
+
+	it("skips a candidate with neither apiKey nor configured auth, falls through to next candidate", async () => {
+		writeConfig({
+			observerModel: { provider: "google-vertex", id: "unauthed-model" },
+			observerFallbackModels: [{ provider: "openrouter", id: "fallback:free" }],
+		});
+		const { Runtime } = await import("../src/om/runtime.js");
+		const runtime = new Runtime();
+		runtime.ensureConfig(testDir);
+
+		const registry = {
+			models: [makeModel("unauthed-model", "google-vertex"), makeModel("fallback:free", "openrouter")],
+			find: vi.fn((p: string, id: string) =>
+				[makeModel("unauthed-model", "google-vertex"), makeModel("fallback:free", "openrouter")]
+					.find((m) => m.provider === p && m.id === id)),
+			hasConfiguredAuth: vi.fn((m: { provider?: string }) => m.provider !== "google-vertex"),
+			getApiKeyAndHeaders: vi.fn(async (m: { provider?: string }) =>
+				m.provider === "google-vertex"
+					? { ok: true, apiKey: undefined, headers: undefined }
+					: { ok: true, apiKey: "sk-test", headers: undefined }),
+		};
+
+		const result = await runtime.resolveModel({
+			model: undefined,
+			modelRegistry: registry,
+			hasUI: false,
+			stageModel: { provider: "google-vertex", id: "unauthed-model" },
+			stageFallbacks: [{ provider: "openrouter", id: "fallback:free" }],
+		});
+
+		expect(result.ok).toBe(true);
+		if (result.ok) {
+			expect(result.model.id).toBe("fallback:free");
+		}
+	});
+
+	it("fails with a clear reason when session model has neither apiKey nor configured auth", async () => {
+		const { Runtime } = await import("../src/om/runtime.js");
+		const runtime = new Runtime();
+		runtime.ensureConfig(testDir);
+
+		const registry = makeRegistry([], {
+			getApiKeyAndHeaders: async () => ({ ok: true, apiKey: undefined, headers: undefined }),
+			hasConfiguredAuth: () => false,
+		});
+
+		const result = await runtime.resolveModel({
+			model: makeModel("session-model", "some-unauthed-provider"),
+			modelRegistry: registry,
+			hasUI: false,
+			stageModel: { provider: "openrouter", id: "primary:free" },
+		});
+
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.reason).toContain("no API key for session model provider \"some-unauthed-provider\"");
+		}
+	});
+
+	it("still rejects a candidate when getApiKeyAndHeaders reports ok:false, even if hasConfiguredAuth is true", async () => {
+		writeConfig({
+			observerModel: { provider: "openrouter", id: "broken-headers:free" },
+		});
+		const { Runtime } = await import("../src/om/runtime.js");
+		const runtime = new Runtime();
+		runtime.ensureConfig(testDir);
+
+		const registry = makeRegistry(
+			[makeModel("broken-headers:free", "openrouter")],
+			{
+				getApiKeyAndHeaders: async () => ({ ok: false, error: "header template resolution failed" }),
+				hasConfiguredAuth: () => true,
+			},
+		);
+
+		const result = await runtime.resolveModel({
+			model: undefined,
+			modelRegistry: registry,
+			hasUI: false,
+			stageModel: { provider: "openrouter", id: "broken-headers:free" },
+		});
+
+		expect(result.ok).toBe(false);
 	});
 });
 

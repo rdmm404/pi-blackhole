@@ -172,7 +172,7 @@ export class Runtime {
 			}
 
 			const auth = await ctx.modelRegistry.getApiKeyAndHeaders(configured);
-			if (!auth.ok || !auth.apiKey) {
+			if (!auth.ok || !ctx.modelRegistry.hasConfiguredAuth?.(configured)) {
 				if (ctx.hasUI && ctx.ui) {
 					ctx.ui.notify(
 						`Observational memory: ${stageName} no auth for ${candidate.provider}`,
@@ -185,7 +185,7 @@ export class Runtime {
 			return {
 				ok: true,
 				model: configured,
-				apiKey: auth.apiKey as string,
+				apiKey: (auth.apiKey as string) ?? "",
 				headers: auth.headers as Record<string, string> | undefined,
 				cooldownApplied: false,
 			};
@@ -199,7 +199,7 @@ export class Runtime {
 			}
 
 			const auth = await ctx.modelRegistry.getApiKeyAndHeaders(sessionModel);
-			if (!auth.ok || !auth.apiKey) {
+			if (!auth.ok || !ctx.modelRegistry.hasConfiguredAuth?.(sessionModel)) {
 				const provider = (sessionModel as { provider?: string }).provider ?? "unknown";
 				return { ok: false, reason: `no API key for session model provider "${provider}"` };
 			}
@@ -207,7 +207,7 @@ export class Runtime {
 			return {
 				ok: true,
 				model: sessionModel,
-				apiKey: auth.apiKey as string,
+				apiKey: (auth.apiKey as string) ?? "",
 				headers: auth.headers as Record<string, string> | undefined,
 				cooldownApplied: false,
 			};
