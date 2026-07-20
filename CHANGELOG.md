@@ -1,3 +1,26 @@
+## [0.3.10] - 2026-07-20
+
+### Fixed: jiti provider bridge broken by pi-coding-agent 0.80.8 ModelRuntime migration
+
+pi-coding-agent 0.80.8 replaced the synchronous `ModelRegistry`'s private
+`registeredProviders` Map (present through 0.80.7) with the async
+`ModelRuntime`-backed public accessors `getRegisteredProviderIds()` /
+`getRegisteredProviderConfig()`. The `agent_start` fallback scan in `index.ts`
+still read `modelRegistry["registeredProviders"]` directly, which silently
+resolved to `undefined` on 0.80.8+ — so custom providers (e.g. `claude-bridge`,
+Vertex Claude bridges) registered before pi-blackhole's `pi.registerProvider`
+wrap never made it into the `Symbol.for("pi-blackhole:provider-streams")`
+bridge map. Any OM stage (observer/reflector/dropper) configured to use such a
+provider then crashed the whole `pi` process with an uncaught
+`Error: No API provider registered for api: <custom-api>` inside jiti-loaded
+consolidation agents.
+
+**Fix:** the fallback scan now tries the new `getRegisteredProviderIds()` /
+`getRegisteredProviderConfig()` accessors first, and falls back to the legacy
+`registeredProviders` Map when they're not present, so the bridge keeps working
+across both pre- and post-0.80.8 pi-coding-agent versions (our peerDependencies
+range spans `>=0.75.4 <1.0.0`).
+
 ## [0.3.9] - 2026-06-24
 
 ### Auto-compaction idle race fix (#31, #33)

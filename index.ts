@@ -45,21 +45,39 @@ export default (pi: ExtensionAPI) => {
 	// (handles the case where pi-blackhole loads after another provider extension).
 	// Uses a dedicated flag instead of checking providerStreams.size so the scan
 	// always runs once even if the wrapper already captured some providers.
+	//
+	// pi-coding-agent 0.80.8 replaced the synchronous ModelRegistry's private
+	// `registeredProviders` Map (present through 0.80.7) with the ModelRuntime-backed
+	// public accessors `getRegisteredProviderIds()` / `getRegisteredProviderConfig()`.
+	// We try the new API first and fall back to the legacy Map for older pi versions,
+	// since our peerDependencies range spans both (>=0.75.4 <1.0.0).
 	let hasScannedFallback = false;
 	pi.on("agent_start", (_event: unknown, ctx: any) => {
 		if (hasScannedFallback) return;
-		hasScannedFallback = true
-		// modelRegistry.registeredProviders is declared private in TypeScript but is a
-		// regular JS class field at runtime. We access it via bracket notation for
-		// future-proofing against potential #private migration.
+		hasScannedFallback = true;
 		const registry = (ctx as any)?.modelRegistry;
-		const registered: Map<string, any> | undefined = registry?.["registeredProviders"];
+		if (!registry) return;
+
+		const capture = (config: any) => {
+			if (config && config.streamSimple && config.api && !providerStreams.has(config.api)) {
+				providerStreams.set(config.api, config.streamSimple);
+			}
+		};
+
+		// pi-coding-agent >= 0.80.8: public accessors backed by ModelRuntime.extensionProviders.
+		if (typeof registry.getRegisteredProviderIds === "function" && typeof registry.getRegisteredProviderConfig === "function") {
+			for (const providerName of registry.getRegisteredProviderIds()) {
+				capture(registry.getRegisteredProviderConfig(providerName));
+			}
+			return;
+		}
+
+		// pi-coding-agent <= 0.80.7: registeredProviders is declared private in
+		// TypeScript but is a regular JS class field at runtime. We access it via
+		// bracket notation for future-proofing against potential #private migration.
+		const registered: Map<string, any> | undefined = registry["registeredProviders"];
 		if (registered && typeof registered.forEach === "function") {
-			registered.forEach((config: any, _name: string) => {
-				if (config && config.streamSimple && config.api && !providerStreams.has(config.api)) {
-					providerStreams.set(config.api, config.streamSimple);
-				}
-			});
+			registered.forEach((config: any) => capture(config));
 		}
 	});
 
